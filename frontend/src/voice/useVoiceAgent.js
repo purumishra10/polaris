@@ -111,6 +111,7 @@ export function useVoiceAgent() {
   const [micActive, setMicActive] = useState(false)
 
   const wsRef = useRef(null)
+  const voicePingRef = useRef(0)
   const recCtxRef = useRef(null)
   const workletRef = useRef(null)
   const processorRef = useRef(null)
@@ -524,6 +525,10 @@ export function useVoiceAgent() {
     wantMicRef.current = false
     speakingRef.current = false
     pendingLocalTtsRef.current = ''
+    if (voicePingRef.current) {
+      window.clearInterval(voicePingRef.current)
+      voicePingRef.current = 0
+    }
     if (watchdogRef.current) {
       window.clearTimeout(watchdogRef.current)
       watchdogRef.current = 0
@@ -732,6 +737,12 @@ export function useVoiceAgent() {
         setFallback(false)
         setError('')
         setStatus('connected')
+        if (voicePingRef.current) window.clearInterval(voicePingRef.current)
+        voicePingRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }))
+          }
+        }, 25000)
         unlockContext(recCtxRef.current)
         const Rec = window.SpeechRecognition || window.webkitSpeechRecognition
         ws.send(JSON.stringify({ type: 'browser_stt', enabled: Boolean(Rec) }))

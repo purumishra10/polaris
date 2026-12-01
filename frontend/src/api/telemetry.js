@@ -1,9 +1,18 @@
-﻿const ENGINE_URL =
-  import.meta.env.VITE_TWIN_ENGINE_URL ?? 'http://localhost:8000'
+﻿function readUrl(value, fallback) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  return (raw || fallback).replace(/\/$/, '')
+}
+
+export const ENGINE_URL = readUrl(
+  import.meta.env.VITE_TWIN_ENGINE_URL,
+  'http://localhost:8000',
+)
 const WS_URL = `${ENGINE_URL.replace(/^http/, 'ws')}/ws/telemetry`
 
-export const VOICE_URL =
-  import.meta.env.VITE_VOICE_URL ?? 'http://localhost:8002'
+export const VOICE_URL = readUrl(
+  import.meta.env.VITE_VOICE_URL,
+  'http://localhost:8002',
+)
 
 async function apiRequest(path, options = {}) {
   const response = await fetch(`${ENGINE_URL}${path}`, {
@@ -121,8 +130,14 @@ export function connectTelemetrySocket(onTelemetry, onStatusChange) {
   let socket = null
   let reconnectTimer = null
   let pollTimer = null
+  let keepAliveTimer = null
   let isClosedExplicitly = false
   let lastStatus = null
+
+  const stopKeepAlive = () => {
+    if (keepAliveTimer) clearInterval(keepAliveTimer)
+    keepAliveTimer = null
+  }
 
   // Packets already carry latency; only push connection changes to the store
   // so each packet costs one store write instead of two.
@@ -159,6 +174,10 @@ export function connectTelemetrySocket(onTelemetry, onStatusChange) {
       socket.onopen = () => {
         if (pollTimer) clearInterval(pollTimer)
         reportStatus({ status: 'CONNECTED_WS', latency_ms: 420 })
+        stopKeepAlive()
+        keepAliveTimer = setInterval(() => {
+          if (socket && socket.readyState === WebSocket.OPEN) socket.send('ping')
+        }, 25000)
       }
 
       socket.onmessage = (event) => {
@@ -175,6 +194,7 @@ export function connectTelemetrySocket(onTelemetry, onStatusChange) {
       }
 
       socket.onclose = () => {
+        stopKeepAlive()
         if (!isClosedExplicitly) {
           reportStatus({ status: 'RECONNECTING' })
           startFallbackPolling()
@@ -193,6 +213,7 @@ export function connectTelemetrySocket(onTelemetry, onStatusChange) {
   return {
     disconnect: () => {
       isClosedExplicitly = true
+      stopKeepAlive()
       if (reconnectTimer) clearTimeout(reconnectTimer)
       if (pollTimer) clearInterval(pollTimer)
       if (

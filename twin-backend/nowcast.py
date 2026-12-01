@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+import pickle
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -68,74 +70,94 @@ def _hourly_rows(tail: dict[str, Any] | list | None) -> list[dict[str, Any]]:
     return rows
 
 
-class _SeqNet:
-    def __init__(self, bundle: dict[str, Any]):
+def _load_checkpoint(path: Path) -> dict[str, Any]:
+    """Read a torch.save checkpoint. Weights are stored as numpy arrays."""
+    try:
         import torch
-        from torch import nn
 
-        self.torch = torch
-        hidden = int(bundle["hidden"])
-        layers = int(bundle["layers"])
-        bidirectional = bool(bundle["bidirectional"])
-        n_feat = int(bundle["n_feat"])
+        bundle = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception:  # noqa: BLE001
+        with zipfile.ZipFile(path) as archive:
+            name = next(item for item in archive.namelist() if item.endswith("data.pkl"))
+            bundle = pickle.loads(archive.read(name))
+    state = bundle.get("state_dict") or {}
+    bundle["state_dict"] = {
+        key: np.asarray(value, dtype=np.float32) for key, value in state.items()
+    }
+    return bundle
+
+
+def _softplus(value: float) -> float:
+    if value > 20.0:
+        return value
+    return math.log1p(math.exp(value))
+
+
+def _sigmoid_vec(value: np.ndarray) -> np.ndarray:
+    clipped = np.clip(value, -40.0, 40.0)
+    return 1.0 / (1.0 + np.exp(-clipped))
+
+
+class _SeqNet:
+    """LSTM nowcast without a torch install. Same cell, gates, and head as training."""
+
+    def __init__(self, bundle: dict[str, Any]):
+        self.state = bundle["state_dict"]
         self.seq_len = int(bundle["seq_len"])
-        self.mean = np.array(bundle["scaler_mean"], dtype=np.float32)
-        self.scale = np.array(bundle["scaler_scale"], dtype=np.float32)
+        self.layers = int(bundle["layers"])
+        self.bidirectional = bool(bundle["bidirectional"])
+        self.mean = np.asarray(bundle["scaler_mean"], dtype=np.float32)
+        self.scale = np.asarray(bundle["scaler_scale"], dtype=np.float32)
         self.scale[self.scale == 0] = 1.0
 
-        class SeqNet(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.rnn = nn.LSTM(
-                    n_feat,
-                    hidden,
-                    num_layers=layers,
-                    batch_first=True,
-                    dropout=0.15 if layers > 1 else 0.0,
-                    bidirectional=bidirectional,
-                )
-                h_out = hidden * (2 if bidirectional else 1)
-                self.head = nn.Sequential(
-                    nn.Linear(h_out, 48),
-                    nn.ReLU(),
-                    nn.Dropout(0.1),
-                    nn.Linear(48, 4),
-                )
+    def _direction(self, seq: np.ndarray, layer: int, reverse: bool) -> np.ndarray:
+        suffix = "_reverse" if reverse else ""
+        weight_ih = self.state[f"rnn.weight_ih_l{layer}{suffix}"]
+        weight_hh = self.state[f"rnn.weight_hh_l{layer}{suffix}"]
+        bias_ih = self.state[f"rnn.bias_ih_l{layer}{suffix}"]
+        bias_hh = self.state[f"rnn.bias_hh_l{layer}{suffix}"]
+        hidden = bias_hh.shape[0] // 4
+        state_h = np.zeros(hidden, dtype=np.float32)
+        state_c = np.zeros(hidden, dtype=np.float32)
+        outputs = np.empty((seq.shape[0], hidden), dtype=np.float32)
+        for step in range(seq.shape[0]):
+            gates = seq[step] @ weight_ih.T + bias_ih + state_h @ weight_hh.T + bias_hh
+            gate_i, gate_f, gate_g, gate_o = np.split(gates, 4)
+            state_c = _sigmoid_vec(gate_f) * state_c + _sigmoid_vec(gate_i) * np.tanh(gate_g)
+            state_h = (_sigmoid_vec(gate_o) * np.tanh(state_c)).astype(np.float32)
+            outputs[step] = state_h
+        return outputs
 
-            def forward(self, x):
-                seq, _ = self.rnn(x)
-                last = seq[:, -1, :]
-                raw = self.head(last)
-                wind = raw[:, 1]
-                gust = wind + nn.functional.softplus(raw[:, 0])
-                temp = raw[:, 2]
-                logit = raw[:, 3]
-                return gust, wind, temp, logit
-
-        self.model = SeqNet()
-        state = {k: torch.as_tensor(v) for k, v in bundle["state_dict"].items()}
-        self.model.load_state_dict(state)
-        self.model.eval()
+    def _layer(self, seq: np.ndarray, layer: int) -> np.ndarray:
+        forward = self._direction(seq, layer, reverse=False)
+        if not self.bidirectional:
+            return forward
+        backward = self._direction(seq[::-1], layer, reverse=True)[::-1]
+        return np.concatenate([forward, backward], axis=1)
 
     def predict(self, seq: np.ndarray) -> tuple[float, float, float, float]:
-        import torch
-
+        seq = np.asarray(seq, dtype=np.float32)
         if seq.shape[0] < self.seq_len:
             pad = np.repeat(seq[:1], self.seq_len - seq.shape[0], axis=0)
             seq = np.concatenate([pad, seq], axis=0)
         seq = seq[-self.seq_len :]
         flat = seq.reshape(1, -1)
-        scaled = (flat - self.mean) / self.scale
-        x = torch.tensor(
-            scaled.reshape(1, self.seq_len, -1), dtype=torch.float32
-        )
-        with torch.no_grad():
-            gust, wind, temp, logit = self.model(x)
-            p = float(torch.sigmoid(logit)[0])
-        return float(gust[0]), float(wind[0]), float(temp[0]), p
+        scaled = ((flat - self.mean) / self.scale).astype(np.float32)
+        hidden_seq = scaled.reshape(self.seq_len, -1)
+        for layer in range(self.layers):
+            hidden_seq = self._layer(hidden_seq, layer)
+        last = hidden_seq[-1]
+        activated = np.maximum(last @ self.state["head.0.weight"].T + self.state["head.0.bias"], 0.0)
+        raw = activated @ self.state["head.3.weight"].T + self.state["head.3.bias"]
+        wind = float(raw[1])
+        gust = wind + _softplus(float(raw[0]))
+        temp = float(raw[2])
+        probability = float(_sigmoid(float(raw[3])))
+        return gust, wind, temp, probability
 
 
 def _sigmoid(x: float) -> float:
+    x = max(-40.0, min(40.0, float(x)))
     return 1.0 / (1.0 + math.exp(-x))
 
 
@@ -283,11 +305,6 @@ class NowcastEngine:
         meta_path = self.artifacts / "nowcast_meta.json"
         if meta_path.exists():
             self._meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        try:
-            import torch  # noqa: F401
-        except ImportError:
-            log.warning("torch missing — LSTM nowcast disabled")
-            return
         for station, spec in (
             ("BHARATI", "nowcast_bharati.pt"),
             ("MAITRI", "nowcast_maitri.pt"),
@@ -296,10 +313,7 @@ class NowcastEngine:
             if not path.exists():
                 continue
             try:
-                import torch
-
-                bundle = torch.load(path, map_location="cpu", weights_only=False)
-                self._seq[station] = _SeqNet(bundle)
+                self._seq[station] = _SeqNet(_load_checkpoint(path))
                 log.info("Nowcast LSTM loaded for %s from %s", station, path.name)
             except Exception:  # noqa: BLE001
                 log.exception("Failed to load nowcast for %s", station)
@@ -308,9 +322,15 @@ class NowcastEngine:
 
             for station in ("BHARATI", "MAITRI"):
                 heads = self.artifacts / f"nowcast_{station.lower()}_heads.joblib"
-                if heads.exists():
-                    self._lock[station] = joblib.load(heads)
-                    self._importance[station] = _head_importance(self._lock[station])
+                if not heads.exists():
+                    continue
+                loaded = joblib.load(heads)
+                if isinstance(loaded, dict):
+                    for model in loaded.values():
+                        if hasattr(model, "n_jobs"):
+                            model.n_jobs = 1
+                self._lock[station] = loaded
+                self._importance[station] = _head_importance(self._lock[station])
         except Exception:  # noqa: BLE001
             log.exception("Failed to load nowcast RF heads")
 
@@ -342,7 +362,7 @@ class NowcastEngine:
 
     @property
     def loaded(self) -> bool:
-        return bool(self._seq)
+        return bool(self._seq or self._lock)
 
     def score(self, station_id: str, raw: Any) -> dict[str, Any]:
         station = str(station_id).upper()

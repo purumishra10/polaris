@@ -1,6 +1,7 @@
 """Train polar 6h nowcast: tabular vs LSTM/BiLSTM, with Russian proxy features.
 
 Usage (from twin-backend/):
+    pip install -r requirements-train.txt
     python train_nowcast.py
 
 Writes artifacts/nowcast_{station}.joblib (sklearn) or .pt (torch),

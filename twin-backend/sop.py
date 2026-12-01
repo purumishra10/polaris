@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from supabase import create_client, Client
+
+try:
+    from supabase import create_client
+except ImportError:  # optional; local regulation excerpts cover the demo
+    create_client = None
+
 from models import RawTelemetry, Risk, Severity, SOPCitation
 
 # ----------------------------------------------------------------------------
@@ -17,8 +22,8 @@ def citation_backend() -> str:
     return "supabase" if supabase else "local"
 
 
-supabase: Client | None = None
-if SUPABASE_URL and SUPABASE_KEY:
+supabase = None
+if SUPABASE_URL and SUPABASE_KEY and create_client is not None:
     try:
         supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
     except Exception as e:

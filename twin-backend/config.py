@@ -21,8 +21,8 @@ def _env(name: str, default: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    api_host: str = _env("POLARIS_API_HOST", "127.0.0.1")
-    api_port: int = int(_env("POLARIS_API_PORT", "8000"))
+    api_host: str = _env("POLARIS_API_HOST", "0.0.0.0" if os.getenv("PORT") else "127.0.0.1")
+    api_port: int = int(_env("PORT", _env("POLARIS_API_PORT", "8000")))
     edge_base_url: str = _env("EDGE_BASE_URL", "http://127.0.0.1:8001").rstrip("/")
     poll_interval_seconds: float = float(_env("POLL_INTERVAL_SECONDS", "2.0"))
     sat_latency_min_ms: int = int(_env("SAT_LATENCY_MIN_MS", "400"))
@@ -37,6 +37,7 @@ class Settings:
             if o.strip()
         ]
     )
+    cors_origin_regex: str = _env("CORS_ORIGIN_REGEX", r"https://.*\.vercel\.app")
     isolation_forest_path: Path = field(
         default_factory=lambda: (
             BASE_DIR / _env("ISOLATION_FOREST_PATH", "artifacts/isolation_forest.joblib")

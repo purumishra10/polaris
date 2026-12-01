@@ -1,0 +1,78 @@
+# One free Render Blueprint: edge, twin, and voice.
+# Apply from the Render dashboard with this repo. Paste GROQ_API_KEY when asked.
+# The browser UI is deployed separately on Vercel.
+
+services:
+  - type: web
+    name: polaris-station-edge
+    runtime: python
+    plan: free
+    rootDir: station-mock-server
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+
+  - type: web
+    name: polaris-twin-engine
+    runtime: python
+    plan: free
+    rootDir: twin-backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: POLARIS_API_HOST
+        value: 0.0.0.0
+      - key: EDGE_BASE_URL
+        fromService:
+          name: polaris-station-edge
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: CORS_ORIGINS
+        value: http://localhost:5173,http://127.0.0.1:5173
+      - key: CORS_ORIGIN_REGEX
+        value: https://.*\.vercel\.app
+
+  - type: web
+    name: polaris-voice-ops
+    runtime: python
+    plan: free
+    rootDir: voice-backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: POLARIS_RAG_PG
+        value: "0"
+      - key: TWIN_ENGINE_URL
+        fromService:
+          name: polaris-twin-engine
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: ALLOWED_ORIGINS
+        value: http://localhost:5173,http://127.0.0.1:5173
+      - key: ALLOWED_ORIGIN_REGEX
+        value: https://.*\.vercel\.app
+      - key: GROQ_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: openai/gpt-oss-20b
+      - key: POLARIS_TTS_VOICE
+        value: en-GB-RyanNeural
+      - key: POLARIS_TTS_RATE
+        value: "-6%"
+      - key: POLARIS_TTS_PITCH
+        value: "-8Hz"

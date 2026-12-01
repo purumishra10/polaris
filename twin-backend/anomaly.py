@@ -59,6 +59,8 @@ class AnomalyScorer:
                     message="Trying to unpickle estimator",
                 )
                 self._model = joblib.load(self._path)
+                if hasattr(self._model, "n_jobs"):
+                    self._model.n_jobs = 1
             meta_path = self._path.with_name("training_meta.json")
             if meta_path.exists():
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))

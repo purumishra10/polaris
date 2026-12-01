@@ -288,13 +288,21 @@ origins = [
     if origin.strip()
 ]
 
+origin_regex = os.getenv("ALLOWED_ORIGIN_REGEX", r"https://.*\.vercel\.app").strip()
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    allow_origin_regex=origin_regex or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/")
+async def root() -> dict[str, str]:
+    return {"service": "polaris-voice", "health": "/health"}
 
 
 @app.get("/health")
@@ -492,6 +500,8 @@ async def voice_socket(websocket: WebSocket):
                             schedule_turn(str(data["text"]))
                         elif kind == "browser_stt":
                             session.browser_stt = bool(data.get("enabled"))
+                        elif kind == "ping":
+                            pass
 
             now = time.time()
             if (

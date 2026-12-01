@@ -618,6 +618,11 @@ async def switch_station(
 # Health
 # ===========================================================================
 
+@app.get("/")
+async def root():
+    return {"service": "polaris-edge", "health": "/health"}
+
+
 @app.get("/health")
 async def health():
     obs = weather.snapshot(simulator.station_id)
