@@ -1,5 +1,6 @@
 .env
 .venv/
+.venv311/
 node_modules/
 frontend/dist/
 __pycache__/
@@ -9,4 +10,15 @@ infra/postgres/data/
 twin-backend/data/
 scripts/_inspect_sources.py
 
-.venv311/
+# Rewritten on every edge weather poll.
+datasets/environment/openmeteo_live_*.json
+datasets/space_weather/noaa_live_snapshot.json
+datasets/space_weather/planetary_k_index_1m.json
+datasets/space_weather/solar_xray_flux_6h.json
+
+# Built from the JSON catalogues by scripts/build_dataset_package.py.
+datasets/unified_db/
+
+# Exported by scripts/write_product_doc.py.
+Polaris_Eleven_Modules_and_System.doc
+Polaris_Eleven_Modules_and_System.docx

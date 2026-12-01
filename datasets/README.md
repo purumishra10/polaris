@@ -1,6 +1,8 @@
 # Polaris Antarctic Digital Twin — Master Dataset Repository & Data Dictionary
 
-This repository contains the complete, curated, and normalized multi-domain dataset suite powering the Digital Twin for **Station Maitri** (*Schirmacher Oasis*) and **Station Bharati** (*Larsemann Hills*), built for SIH Problem Statement 26060.
+Curated station, climate, hazard, and logistics files for **Maitri** (Schirmacher Oasis) and **Bharati** (Larsemann Hills), built for SIH problem statement 26060.
+
+Live Open-Meteo and NOAA polls are rewritten by the edge and are not committed. `unified_db/` is produced by `scripts/build_dataset_package.py` and is not committed. The catalogues below are the source files.
 
 ---
 
